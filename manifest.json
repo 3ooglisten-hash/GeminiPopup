@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "제미나이 CS 인라인 카드",
-  "version": "4.4.1",
+  "version": "4.4.2",
   "minimum_chrome_version": "119",
   "description": "전송 내용을 확인하고 CS 답변을 생성·수정·복사합니다.",
   "icons": {"16":"icon.png","48":"icon.png","128":"icon.png"},

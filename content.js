@@ -1,6 +1,13 @@
 (() => {
-  if (globalThis.__csInstalled) return;
-  globalThis.__csInstalled = true;
+  // 한 문서에는 항상 마지막으로 설치된 스크립트 하나만 동작하게 한다.
+  // 확장을 업데이트·새로고침하면 이전 스크립트는 연결이 끊긴 채 남는데, 예전에는 전역 표시(__csInstalled)
+  // 때문에 background가 다시 주입한 새 스크립트가 바로 종료되어 페이지를 새로고침해야만 복구됐다.
+  // 이제 새 스크립트가 "은퇴" 신호를 보내 이전 스크립트의 리스너를 모두 해제하고 자신이 동작한다.
+  const RETIRE = 'gemini-cs-retire';
+  if (typeof CustomEvent === 'function') document.dispatchEvent?.(new CustomEvent(RETIRE));
+  const life = new AbortController();
+  const signal = life.signal;
+  const capture = {capture:true, signal};
   const topFrame = window === window.top;
   const drafts = new Map();
   // iframe에서 올라온 선택 위치(최상위 화면 좌표). 카드 텍스트는 background를 거쳐 따로 도착함
@@ -8,20 +15,38 @@
   let current = null;
   let gesture = null;
   function resetSelection() { gesture = null; }
-  document.addEventListener('selectionchange', resetSelection);
-  document.addEventListener('input', resetSelection, true);
+  document.addEventListener(RETIRE, () => {
+    hide(); drafts.clear(); life.abort();
+    try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch { /* 연결이 끊긴 이전 스크립트 */ }
+  }, {signal});
+  document.addEventListener('selectionchange', resetSelection, {signal});
+  document.addEventListener('input', resetSelection, capture);
   // Page-level fallback when Chrome's extension shortcut is unassigned/conflicted.
   document.addEventListener('keydown', event => {
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
         !(event.code === 'KeyG' || event.key?.toLowerCase() === 'g')) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) void message({action:'shortcut'}).then(res => { if (res?.error) alert(res.error); });
-  }, true);
+    if (!event.repeat) void message({action:'shortcut'}).then(res => notify(res?.error));
+  }, capture);
   window.navigation?.addEventListener('currententrychange', () => {
     hide(); drafts.clear(); resetSelection();
-  });
-  window.addEventListener('pagehide', () => { hide(); drafts.clear(); resetSelection(); });
+  }, {signal});
+  window.addEventListener('pagehide', () => { hide(); drafts.clear(); resetSelection(); }, {signal});
+  // 페이지를 멈추게 하는 alert() 대신, 화면 오른쪽 아래에 5초간 보이는 알림
+  function notify(text) {
+    if (!text || !document.documentElement) return;
+    const host = document.createElement('div');
+    host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;right:16px;bottom:16px;pointer-events:none;';
+    const shadow = host.attachShadow({mode:'closed'});
+    const box = document.createElement('div');
+    box.setAttribute('role', 'alert');
+    box.textContent = text;
+    box.style.cssText = 'max-width:320px;padding:9px 12px;border-radius:8px;background:#1f2937;color:#fff;font:12px/1.5 system-ui,"Malgun Gothic",sans-serif;box-shadow:0 6px 20px #0003;white-space:pre-wrap';
+    shadow.append(box);
+    document.documentElement.appendChild(host);
+    setTimeout(() => host.remove(), 5000);
+  }
   // crypto.randomUUID는 https 페이지에서만 있으므로 http 업무 사이트용 대체값을 둠
   const newId = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
   async function message(data) {
@@ -84,12 +109,16 @@
     if (current?.anchorId === data.id) { placeNear(current, value); return; }
     anchors.set(data.id, value);
     while (anchors.size > 5) anchors.delete(anchors.keys().next().value);
-  });
-  chrome.runtime.onMessage.addListener((req, sender, respond) => {
-    if (sender.id !== chrome.runtime.id) return;
+  }, {signal});
+  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  function onRuntimeMessage(req, sender, respond) {
+    if (signal.aborted || sender.id !== chrome.runtime.id) return;
     if (req.action === 'settingsChanged' && topFrame) {
-      if (req.keys.includes('model') || req.keys.includes('quickMode') || req.keys.includes('profile:' + location.origin)) {
-        hide(); drafts.clear();
+      // 열린 카드와 작성 중인 초안은 그대로 둔다. 모델·정책은 background가 생성할 때마다 새로 읽으므로
+      // 다음 생성부터 자동으로 적용되고, 빠른 모드는 다음에 여는 카드부터 적용된다.
+      if (current && (req.keys.includes('model') || req.keys.includes('quickMode') || req.keys.includes('profile:' + location.origin))) {
+        current.status.textContent = '설정이 바뀌었습니다. 다음 생성부터 적용됩니다.';
+        update();
       }
       respond({ok:true}); return;
     }
@@ -102,16 +131,16 @@
       }
       const text = selectedText();
       if (text === null) return;
-      if (text.length > CS.MAX_INPUT) { alert('선택한 내용이 너무 깁니다. 12,000자 이내로 줄여 주세요.'); return; }
+      if (text.length > CS.MAX_INPUT) { notify('선택한 내용이 너무 깁니다. 12,000자 이내로 줄여 주세요.'); return; }
       const anchor = text ? selectionAnchor() : null;
       const anchorId = anchor && !topFrame ? newId() : null;
       if (anchorId) window.parent.postMessage({type:'GEMINI_CS_ANCHOR', id:anchorId, rect:anchor}, '*');
       gesture ||= newId();
-      void message({action:'selection', text, sequence:req.sequence, context:gesture, anchor:topFrame ? anchor : null, anchorId}).then(res => { if (res?.error) alert(res.error); });
+      void message({action:'selection', text, sequence:req.sequence, context:gesture, anchor:topFrame ? anchor : null, anchorId}).then(res => notify(res?.error));
     } else if (req.action === 'showCard' && topFrame) { showCard(req.text, req); respond({ok:true}); }
     else if (req.action === 'escapeFrame' && current) hide();
     else if (req.action === 'outsideFrame' && current && !current.pinned) hide();
-  });
+  }
   // 카드를 선택 영역 바로 아래에 두고, 아래 공간이 부족하면 위로, 둘 다 부족하면 화면 안쪽에 맞춤
   function placeNear(state, anchor) {
     const value = CS.anchor(anchor);
@@ -144,10 +173,10 @@
   function hide() {
     if (!current) return;
     save(); cancel();
+    // 고객 문의(원문)는 가려서 보관한다. 답변은 판매자가 쓴 문장이므로 그대로 둔다
+    // (가리면 매장 대표번호 등이 "최근 초안"에서 [전화번호]로 바뀌어 다시 쓸 수 없었음).
+    // 초안은 현재 페이지 메모리에만 있고, 페이지 이동·종료 시 지워진다.
     current.data.input = CS.mask(current.data.input);
-    for (const mode of CS.modes) {
-      if (current.data.replies[mode]) current.data.replies[mode] = CS.mask(current.data.replies[mode]);
-    }
     current.data.sources = {};
     const previous = current.previousFocus;
     current.controller.abort(); current.host.remove(); current = null;
@@ -157,12 +186,12 @@
     if (event.key !== 'Escape') return;
     if (topFrame && current) { event.preventDefault(); hide(); }
     else if (!topFrame) void message({action:'escape'});
-  }, true);
+  }, capture);
   document.addEventListener('pointerdown', event => {
     resetSelection();
     if (topFrame) { if (current && !current.pinned && !event.composedPath().includes(current.host)) hide(); }
     else void message({action:'outside'});
-  }, true);
+  }, capture);
   function update() {
     if (!current) return;
     current.generate.disabled = current.busy || !current.input.value.trim() || current.input.value.length > CS.MAX_INPUT;
@@ -245,7 +274,7 @@
       if ($('reuse').value === '' || state.busy) return;
       const choice = choices[Number($('reuse').value)];
       $('reuse').value = '';
-      if (!choice || !confirm('선택한 문구를 현재 상담 답변으로 사용할까요?\\n' + choice.value.slice(0,300))) return;
+      if (!choice || !confirm('선택한 문구를 현재 상담 답변으로 사용할까요?\n' + choice.value.slice(0,300))) return;
       state.output.value = choice.value;
       state.outputSource = state.input.value.trim();
       save(); update();

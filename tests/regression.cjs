@@ -73,7 +73,7 @@ class Element {
   appendChild(child){(this.children??=[]).push(child);}
   setAttribute(k,v){this.attrs[k]=v;} remove(){this.isConnected=false;} focus(){} select(){this.selected=true;}
   getBoundingClientRect(){return {left:16,top:24,width:480,height:600};} setPointerCapture(){} closest(){return null;}
-  attachShadow(){const ids={};this.shadow={getElementById:id=>ids[id]??(ids[id]=new Element()),querySelector:()=>ids.card??(ids.card=new Element())};return this.shadow;}
+  attachShadow(){const ids={};this.shadow={getElementById:id=>ids[id]??(ids[id]=new Element()),querySelector:()=>ids.card??(ids.card=new Element()),append(child){(this.children??=[]).push(child);}};return this.shadow;}
 }
 function ui() {
   let listener,id=0;const hosts=[],pending=[],messages=[];const win=new Element();win.top=win;win.innerWidth=1200;win.innerHeight=900;win.getSelection=()=>({toString:()=> 'sample'});
@@ -81,7 +81,7 @@ function ui() {
   const context={window:win,document:doc,CS,AbortController,crypto:{randomUUID:()=>String(++id)},innerWidth:1200,innerHeight:900,confirm:()=>true,alert(){},navigator:{clipboard:{writeText:async()=>{throw Error('denied');}}},chrome:{runtime:{id:'test',onMessage:{addListener(fn){listener=fn;}},sendMessage: req=> req.action==='generate'?new Promise(resolve=>pending.push({req,resolve})):Promise.resolve({ok:true})}}};
   const originalSend = context.chrome.runtime.sendMessage; context.chrome.runtime.sendMessage = req => {messages.push(req);return originalSend(req);};
   vm.runInNewContext(source('content.js'),context);
-  return {pending,messages,win,doc,context,hosts,collect(){listener({action:'collectSelection'},{id:'test'},()=>{});},open(text='sample'){listener({action:'showCard',text},{id:'test'},()=>{});return hosts.at(-1).shadow;},show(req){listener(req,{id:'test'},()=>{});return hosts.at(-1).shadow;}, async start(s){return s.getElementById('generate').fire('click');}};
+  return {get listener(){return listener;},pending,messages,win,doc,context,hosts,collect(){listener({action:'collectSelection'},{id:'test'},()=>{});},open(text='sample'){listener({action:'showCard',text},{id:'test'},()=>{});return hosts.at(-1).shadow;},show(req){listener(req,{id:'test'},()=>{});return hosts.at(-1).shadow;}, async start(s){return s.getElementById('generate').fire('click');}};
 }
 test('late old-mode response cannot overwrite new-mode reply',async()=>{
   const u=ui(),s=u.open();const old=u.start(s);await tick();await s.getElementById('policy').fire('click');
@@ -250,4 +250,63 @@ test('script registration preserves existing record on update failure',async()=>
  await c.syncScripts();assert.deepEqual(calls,[]);
  chrome.permissions.getAll=async()=>({origins:['https://b.test/*']});await assert.rejects(c.syncScripts());assert.deepEqual(calls,['update']);
  chrome.permissions.getAll=async()=>({origins:[]});await c.syncScripts();assert.deepEqual(calls,['update','remove']);
+});
+
+// ---- v4.4.2 추가 테스트 ----
+test('street rule keeps ordinary "~로 + 숫자" sentences and still removes road addresses', () => {
+  for (const text of ['PCIe 4.0으로 2개 장착했는데 인식이 안됩니다','새 제품으로 1:1 교환 원합니다','택배로 3일 걸렸어요','경로 2번 케이블 문제인가요','택배로 2 박스 보냈습니다','SATA 포트로 2.5인치 연결','USB 3.0 포트로 2 TB 외장하드']) {
+    assert.equal(CS.mask(text), text, text); assert.equal(CS.needsReview(text), false, text);
+  }
+  for (const text of ['서울시 강남구 테헤란로 123','판교역로 235 101동 1203호','중앙로12번길 34','세종대로 110 (태평로1가)','부산 해운대구 센텀중앙로 79 센텀타워']) {
+    assert.match(CS.mask(text), /삭제됨/, text); assert.equal(CS.needsReview(text), true, text);
+  }
+});
+test('ordinary symptom sentence still opens in quick mode', async () => {
+  const u=ui(); u.show({action:'showCard',text:'PCIe 4.0으로 2개 장착했는데 인식이 안됩니다',quick:true}); await tick();
+  assert.equal(u.pending.length, 1);
+});
+test('reuse confirm dialog uses a real line break', () => {
+  const code = source('content.js');
+  // 소스에는 백슬래시 하나 + n (실제 줄바꿈 이스케이프)이 있어야 하고, 백슬래시 두 개(글자 그대로 표시)는 없어야 함
+  assert.ok(code.includes("사용할까요?\\n' + choice")); assert.ok(!code.includes("사용할까요?\\\\n'"));
+});
+test('settings change keeps the open card and its drafts', async () => {
+  const u = ui(), s = u.open('inquiry');
+  s.getElementById('output').value = 'my reply'; await s.getElementById('output').fire('input');
+  u.listener({action:'settingsChanged', keys:['model']}, {id:'test'}, () => {});
+  assert.equal(u.hosts.at(-1).isConnected, true);
+  assert.equal(s.getElementById('output').value, 'my reply');
+  assert.match(s.getElementById('status').textContent, /다음 생성부터/);
+});
+test('closed card keeps seller reply text unmasked for reuse', async () => {
+  const u = ui(); let s = u.open('first inquiry');
+  s.getElementById('output').value = '대표번호 02-123-4567 로 연락 주세요'; await s.getElementById('output').fire('input');
+  await s.getElementById('close').fire('click');
+  s = u.open('second inquiry');
+  const labels = (s.getElementById('reuse').children || []).map(o => o.textContent).join('|');
+  assert.match(labels, /02-123-4567/); assert.doesNotMatch(labels, /\[전화번호\]/);
+});
+test('errors use an in-page notice instead of blocking alert()', async () => {
+  assert.doesNotMatch(source('content.js').replace(/\/\/.*$/gm, ''), /(?<![.\w])alert\(/);
+  const u = ui(); let alerted = 0; u.context.alert = () => { alerted++; }; u.context.setTimeout = () => 0;
+  u.doc.activeElement = {tagName:'TEXTAREA', value:'x'.repeat(12001), selectionStart:0, selectionEnd:12001};
+  u.collect(); await tick();
+  assert.equal(alerted, 0);
+  const notice = u.hosts.find(el => el.attrs.role === 'alert');
+  assert.ok(notice); assert.match(notice.textContent, /12,000자/);
+});
+test('a newly injected script retires the previous instance in the same document', async () => {
+  const context = {window:null, document:null};
+  const win = new Element(); win.top = win; const doc = new Element();
+  doc.dispatchEvent = event => { for (const fn of [...(doc.events[event.type] || [])]) fn(event); };
+  doc.documentElement = {appendChild(){}}; doc.createElement = () => new Element();
+  const listeners = [];
+  Object.assign(context, {window:win, document:doc, CS, AbortController, CustomEvent:class { constructor(type){ this.type = type; } },
+    chrome:{runtime:{id:'test', onMessage:{addListener(fn){listeners.push(fn);}, removeListener(fn){listeners.splice(listeners.indexOf(fn),1);}}, sendMessage:async()=>({ok:true})}}});
+  vm.createContext(context);
+  vm.runInContext(source('content.js'), context);
+  const before = doc.events.keydown.length;
+  vm.runInContext(source('content.js'), context);
+  assert.equal(doc.events.keydown.length, before);
+  assert.equal(listeners.length, 1);
 });

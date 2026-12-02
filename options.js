@@ -85,8 +85,10 @@ $('saveProfile').onclick = async () => {
   if ($('saveProfile').disabled || !$('profileSite').value) return;
   const key = 'profile:' + $('profileSite').value;
   const publicPhone = $('publicPhone').value.trim();
-  const policy = CS.policyText($('policy').value, publicPhone);
-  const templates = $('templates').value.split('\n').map(t => CS.mask(t.trim())).filter(Boolean);
+  // 원문 그대로 저장한다. 정책은 전송 직전 background.js에서 CS.policyText로 가린다(미리보기와 동일).
+  // 저장 문구는 카드 안에서 답변으로만 쓰이고 Google로 전송되지 않는다.
+  const policy = $('policy').value.trim();
+  const templates = $('templates').value.split('\n').map(t => t.trim()).filter(Boolean);
   if (templates.length > 10) return status('저장 문구는 최대 10개입니다.');
   try {
     await chrome.storage.local.set({[key]:{policy,publicPhone,templates,length:$('length').value}});

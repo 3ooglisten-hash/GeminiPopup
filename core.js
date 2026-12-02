@@ -5,7 +5,23 @@ globalThis.CS = (() => {
   const defaultModel = 'gemini-3.5-flash-lite';
   const validModel = value => typeof value === 'string' && /^[a-zA-Z0-9._-]{1,100}$/.test(value);
   const addressLine = /((?:배송지|상세주소|주소)\s*[:：][^\S\n]*)[^\n]+/g;
-  const street = /[가-힣0-9]+(?:대로|로|길)\s+\d+(?:-\d+)?/;
+  // 도로명 주소 판별. "~로 + 숫자"만으로는 판단하지 않는다.
+  // (예: "4.0으로 2개", "제품으로 1:1", "택배로 3일", "경로 2번"은 주소가 아님)
+  // 1) 도로명: 한글로 시작하는 단어 + 대로/로/길, 조사 "으로"로 끝나는 말은 제외
+  // 2) 건물번호 바로 뒤에 일·개·번·: 같은 단위가 오면 제외
+  // 3) 그리고 줄 안에 시·도·구·군·읍·면·동이 있거나, 번호 뒤가 줄 끝·쉼표·괄호·동/호/층·건물명일 때만 주소로 봄
+  const ROAD = /(?<![가-힣A-Za-z0-9])([가-힣][가-힣0-9]{0,14}(?:대로|로|길))\s?\d{1,5}(?:-\d{1,5})?(?![\d가-힣A-Za-z:.~%/])/g;
+  const REGION = /[가-힣]{1,10}(?:특별시|광역시|특별자치시|특별자치도|시|도|군|구|읍|면|동)(?=\s)/;
+  const ADDRESS_TAIL = /^\s*(?:$|[,，(]|\d{1,5}\s*(?:동|호|층)|[가-힣A-Za-z0-9]*(?:아파트|빌딩|타워|빌라|오피스텔|상가|센터))/;
+  function hasStreetAddress(line) {
+    for (const match of line.matchAll(ROAD)) {
+      if (match[1].endsWith('으로')) continue;
+      const tail = line.slice(match.index + match[0].length);
+      if (REGION.test(line) || ADDRESS_TAIL.test(tail)) return true;
+    }
+    return false;
+  }
+  const street = {test: text => String(text).split('\n').some(hasStreetAddress)};
   function policyText(value, publicPhone = '') {
     const phone = publicPhone.trim();
     if (!/^0\d{1,3}-\d{3,4}-\d{4}$/.test(phone)) return mask(value);
