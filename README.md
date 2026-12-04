@@ -2,13 +2,13 @@
 
 Google Gemini API를 사용하는 Chrome용 컴팩트 CS 답변 카드입니다.
 
-현재 버전: **4.4.2**
-
 - 문의 선택 후 **Alt+G**로 카드 열기
 - 360px 카드, 표준 안내·정책 안내·초안 다듬기
 - 사이트별 권한과 정책, 전송 시 개인정보 자동 마스킹
 
-[사용 및 설치 안내](사용안내.md) · [v4.4.2 업데이트](업데이트-4.4.2.md) · [v4.4.1 업데이트](업데이트-4.4.1.md)
+[설치 파일 다운로드](https://github.com/3ooglisten-hash/GeminiPopup/releases) · [사용 및 설치 안내](사용안내.md) · [업데이트 기록](docs/updates/)
+
+설치한 버전은 `chrome://extensions`에서 확인합니다. 버전별 변경 내용은 `docs/updates/업데이트-<버전>.md`에 있습니다.
 
 ## 테스트
 
